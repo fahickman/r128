@@ -46,7 +46,8 @@ static int testsRun, testsFailed;
    if ((v).lo != r0 || (v).hi != r1) { \
       PRINT_FAILURE("%s(%d): TEST FAILED: Got 0x%08x%08x.%08x%08x, expected 0x%08x%08x.%08x%08x\n", \
          __FILE__, __LINE__, R128_R3(&(v)), R128_R2(&(v)), R128_R1(&(v)), R128_R0(&(v)), \
-         (R128_U32)((R128_U64)(r1) >> 32), (R128_U32)(r1), (R128_U32)((R128_U64)(r0) >> 32), (R128_U32)(r0)); \
+         (R128_U32)((R128_U64)(r1) >> 32), (R128_U32)((R128_U64)(r1) & 0xffffffff), \
+         (R128_U32)((R128_U64)(r0) >> 32), (R128_U32)((R128_U64)(r0) & 0xffffffff)); \
       ++testsFailed; \
    }\
 } while(0)
@@ -295,6 +296,31 @@ static void test_cmp()
    R128_TEST_FLFLEQ(cmp, -1);
    cmp = r128Cmp(&d, &d);
    R128_TEST_FLFLEQ(cmp, 0);
+}
+
+static void test_mul()
+{
+    R128 a, b, c;
+
+    r128FromInt(&a, 3);
+    r128FromInt(&b, -7);
+    r128Mul(&c, &a, &b);
+    R128_TEST_FLEQ(c, -21);
+
+    r128Copy(&b, &R128_one);
+    r128Shr(&b, &b, 1);     // b = .5
+    r128Mul(&c, &b, &b);
+    R128_TEST_EQ2(c, R128_LIT_U64(0x4000000000000000), 0);
+
+    r128FromString(&a, "0.51", NULL);
+    r128FromString(&b, "0.8", NULL);
+    r128Mul(&c, &a, &b);
+    R128_TEST_EQ2(c, R128_LIT_U64(0x6872b020c49ba5e3), 0);
+
+    R128_SET2(&a, R128_LIT_U64(0xffffffffffffffff), R128_LIT_U64(0x79690975));
+    R128_SET2(&b, R128_LIT_U64(0xffffffffffffffff), 1);
+    r128Mul(&c, &a, &b);
+    R128_TEST_EQ2(c, R128_LIT_U64(0xffffffff8696f688), R128_LIT_U64(0xf2d212eb));
 }
 
 static void test_div()
@@ -593,6 +619,7 @@ int main()
    test_sign();
    test_cmp();
    test_mod();
+   test_mul();
    test_div();
    test_shift();
    test_sqrt();

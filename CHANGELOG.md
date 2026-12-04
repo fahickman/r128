@@ -1,5 +1,13 @@
 # Change Log
 
+## 1.6.3 - 2026/12/4
+### Fixed
+* Fix incorrect cast in r128__umul128
+* Fix incorrect constraint in inline assembly for x64.
+
+### Fixed
+* Fix compile errors around intrinsics on non-MSVC compilers.
+
 ## 1.6.2 - 2026/9/21
 ### Fixed
 * Fix compile errors around intrinsics on non-MSVC compilers.

@@ -697,7 +697,7 @@ static R128_U32 r128__udiv64(R128_U32 nlo, R128_U32 nhi, R128_U32 d, R128_U32 *r
    R128_U32 q, r;
    __asm("divl %4"
       : "=a"(q), "=d"(r)
-      : "a"(nlo), "d"(nhi), "X"(d));
+      : "a"(nlo), "d"(nhi), "r"(d));
    *rem = r;
    return q;
 #  else
@@ -817,7 +817,7 @@ static R128_U64 r128__udiv128(R128_U64 nlo, R128_U64 nhi, R128_U64 d, R128_U64 *
    return _udiv128(nhi, nlo, d, rem);
 #elif defined(__x86_64__) && !defined(R128_STDC_ONLY)
    R128_U64 q, r;
-   __asm("divq %4" : "=a"(q), "=d"(r) : "a"(nlo), "d"(nhi), "X"(d));
+   __asm("divq %4" : "=a"(q), "=d"(r) : "a"(nlo), "d"(nhi), "r"(d));
    *rem = r;
    return q;
 #else

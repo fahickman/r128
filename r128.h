@@ -652,7 +652,7 @@ static int r128__clz64(R128_U64 x)
    } else {
       return 64;
    }
-#elif defined(_MSC_VER)
+#elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_ARM))
    unsigned long idx;
    if (_BitScanReverse(&idx, (R128_U32)(x >> 32))) {
       return 31 - (int)idx;

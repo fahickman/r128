@@ -82,6 +82,9 @@ OTHER DEALINGS IN THE SOFTWARE.
 #  define R128_LIT_U64(x) x##ull
 #endif
 
+#define R128_TWO_POW_63 9223372036854775808.0
+#define R128_TWO_POW_64 18446744073709551616.0
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -91,13 +94,14 @@ typedef struct R128 {
    R128_U64 hi;
 
 #ifdef __cplusplus
-   R128();
+   R128() = default;
    R128(double);
    R128(int);
    R128(R128_S64);
    R128(R128_U64 low, R128_U64 high);
 
    operator double() const;
+   operator float() const;
    operator R128_S64() const;
    operator int() const;
    operator bool() const;
@@ -322,11 +326,18 @@ struct numeric_limits<R128>
 };
 }  //namespace std
 
-inline R128::R128() {}
-
 inline R128::R128(double v)
 {
-   r128FromFloat(this, v);
+   if (v <= -R128_TWO_POW_63 || v >= R128_TWO_POW_63) {
+      r128FromFloat(this, v);
+      return;
+   }
+   double m = v < 0 ? -v : v;
+   R128_U64 h = (R128_U64)(R128_S64)m;
+   R128_U64 l = (R128_U64)((m - (double)(R128_S64)h) * R128_TWO_POW_64);
+   R128_U64 s = (R128_U64)0 - (R128_U64)(v < 0);
+   lo = (l ^ s) - s;
+   hi = (h ^ s) + (R128_U64)(s != 0 && lo == 0);
 }
 
 inline R128::R128(int v)
@@ -347,7 +358,13 @@ inline R128::R128(R128_U64 low, R128_U64 high)
 
 inline R128::operator double() const
 {
-   return r128ToFloat(this);
+   // The nearest integer, plus a fraction in [-1/2, 1/2), so small negative values keep their low bits.
+   return (double)(R128_S64)hi + (double)(R128_S64)(lo >> 63) + (double)(R128_S64)lo * (1 / R128_TWO_POW_64);
+}
+
+inline R128::operator float() const
+{
+   return (float)(double)*this;
 }
 
 inline R128::operator R128_S64() const
@@ -404,13 +421,17 @@ inline R128 &R128::operator^=(const R128 &rhs)
 
 inline R128 &R128::operator+=(const R128 &rhs)
 {
-   r128Add(this, this, &rhs);
+   R128_U64 l = lo + rhs.lo;
+   hi += rhs.hi + (R128_U64)(l < lo);
+   lo = l;
    return *this;
 }
 
 inline R128 &R128::operator-=(const R128 &rhs)
 {
-   r128Sub(this, this, &rhs);
+   R128_U64 borrow = (R128_U64)(lo < rhs.lo);
+   lo -= rhs.lo;
+   hi -= rhs.hi + borrow;
    return *this;
 }
 
@@ -1290,9 +1311,9 @@ void r128FromFloat(R128 *dst, double v)
 {
    R128_ASSERT(dst != NULL);
 
-   if (v < -9223372036854775808.0) {
+   if (v <= -R128_TWO_POW_63) {
       r128Copy(dst, &R128_min);
-   } else if (v >= 9223372036854775808.0) {
+   } else if (v >= R128_TWO_POW_63) {
       r128Copy(dst, &R128_max);
    } else {
       R128 r;
@@ -1305,7 +1326,7 @@ void r128FromFloat(R128 *dst, double v)
 
       r.hi = (R128_U64)(R128_S64)v;
       v -= (R128_S64)v;
-      r.lo = (R128_U64)(v * 18446744073709551616.0);
+      r.lo = (R128_U64)(v * R128_TWO_POW_64);
 
       if (sign) {
          r128__neg(&r, &r);
@@ -1430,7 +1451,7 @@ double r128ToFloat(const R128 *v)
       sign = 1;
    }
 
-   d = tmp.hi + tmp.lo * (1 / 18446744073709551616.0);
+   d = tmp.hi + tmp.lo * (1 / R128_TWO_POW_64);
    if (sign) {
       d = -d;
    }

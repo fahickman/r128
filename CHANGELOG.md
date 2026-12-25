@@ -1,5 +1,9 @@
 # Change Log
 
+## 1.6.4 - 2026/12/25
+### Changed
+* Inline some C++ functions for better performance.
+
 ## 1.6.3 - 2026/12/4
 ### Fixed
 * Fix incorrect cast in r128__umul128

@@ -629,6 +629,25 @@ static inline bool operator!=(const R128 &lhs, const R128 &rhs)
 #  define R128_64BIT 0
 #endif
 
+#if defined(__SIZEOF_INT128__) && !defined(R128_STDC_ONLY)
+#  define R128_HAS_INT128 1
+__extension__ typedef unsigned __int128 r128__u128;
+__extension__ typedef __int128 r128__s128;
+
+static r128__u128 r128__load128(const R128 *v)
+{
+   return ((r128__u128)v->hi << 64) | v->lo;
+}
+
+static void r128__store128(R128 *dst, r128__u128 v)
+{
+   dst->lo = (R128_U64)v;
+   dst->hi = (R128_U64)(v >> 64);
+}
+#else
+#  define R128_HAS_INT128 0
+#endif
+
 #ifndef R128_ASSERT
 #  include <assert.h>
 #  define R128_ASSERT(x) assert(x)
@@ -771,7 +790,11 @@ static void r128__neg(R128 *dst, const R128 *src)
 // 64*64->128
 static void r128__umul128(R128 *dst, R128_U64 a, R128_U64 b)
 {
-#if defined(_M_X64) && !defined(R128_STDC_ONLY)
+#if R128_HAS_INT128
+   r128__u128 p = (r128__u128)a * b;
+   dst->lo = (R128_U64)p;
+   dst->hi = (R128_U64)(p >> 64);
+#elif defined(_M_X64) && !defined(R128_STDC_ONLY)
    dst->lo = _umul128(a, b, &dst->hi);
 #elif defined(__x86_64__) && !defined(R128_STDC_ONLY)
    __asm__("mulq %3" : "=a"(dst->lo), "=d"(dst->hi) : "a"(a), "rm"(b));
@@ -941,6 +964,21 @@ static int r128__ucmp(const R128 *a, const R128 *b)
    }
 }
 
+#if R128_HAS_INT128
+static r128__u128 r128__umulU128(r128__u128 a, r128__u128 b)
+{
+   R128_U64 alo = (R128_U64)a;
+   R128_U64 ahi = (R128_U64)(a >> 64);
+   R128_U64 blo = (R128_U64)b;
+   R128_U64 bhi = (R128_U64)(b >> 64);
+   r128__u128 p0 = (r128__u128)alo * blo;
+   r128__u128 acc = (p0 >> 64) + ((R128_U64)p0 >> 63);
+   acc += (r128__u128)ahi * blo;
+   acc += (r128__u128)alo * bhi;
+   acc += (r128__u128)(ahi * bhi) << 64;
+   return acc;
+}
+#else
 static void r128__umul(R128 *dst, const R128 *a, const R128 *b)
 {
    R128 p0, p1, p2, p3, round;
@@ -962,6 +1000,7 @@ static void r128__umul(R128 *dst, const R128 *a, const R128 *b)
 
    R128_SET2(dst, p0.lo, p0.hi);
 }
+#endif
 
 // Shift d left until the high bit is set, and shift n left by the same amount.
 // returns non-zero on overflow.
@@ -1013,6 +1052,103 @@ static int r128__norm(R128 *n, R128 *d, R128_U64 *n2)
    return 0;
 }
 
+#if R128_HAS_INT128
+static r128__u128 r128__udivU128(r128__u128 dividend, r128__u128 divisor)
+{
+   R128_U64 d0 = (R128_U64)divisor;
+   R128_U64 d1 = (R128_U64)(divisor >> 64);
+   R128_U64 n0 = (R128_U64)dividend;
+   R128_U64 n1 = (R128_U64)(dividend >> 64);
+   R128_U64 n2, n3;
+   R128_U64 qhi, qlo, r;
+   r128__u128 t0, t1, rem;
+
+   R128_ASSERT(divisor != 0);
+
+   if (d1) {
+      int shift = r128__clz64(d1);
+      if (shift) {
+         d1 = (d1 << shift) | (d0 >> (64 - shift));
+         d0 = d0 << shift;
+         n3 = n1 >> (64 - shift);
+         n2 = (n1 << shift) | (n0 >> (64 - shift));
+         n1 = n0 << shift;
+      } else {
+         n3 = 0;
+         n2 = n1;
+         n1 = n0;
+      }
+   } else {
+      int shift = r128__clz64(d0);
+      if (r128__clz64(n1) <= shift) {
+         return ((r128__u128)R128_max.hi << 64) | R128_max.lo;
+      }
+      if (shift) {
+         d1 = d0 << shift;
+         d0 = 0;
+         n3 = (n1 << shift) | (n0 >> (64 - shift));
+         n2 = n0 << shift;
+         n1 = 0;
+      } else {
+         d1 = d0;
+         d0 = 0;
+         n3 = n1;
+         n2 = n0;
+         n1 = 0;
+      }
+   }
+
+   // first digit
+   R128_ASSERT(n3 <= d1);
+   if (n3 < d1) {
+      qhi = r128__udiv128(n2, n3, d1, &r);
+   } else {
+      qhi = R128_LIT_U64(0xffffffffffffffff);
+      r = n2 + d1;
+   }
+
+   t1 = (r128__u128)qhi * d0;
+   t0 = ((r128__u128)r << 64) | n1;
+   while (t1 > t0) {
+      R128_U64 prevR = r;
+      --qhi;
+      t1 -= d0;
+      r += d1;
+      t0 = ((r128__u128)r << 64) | n1;
+      if (r < prevR) {
+         break;
+      }
+   }
+
+   rem = t0 - t1;
+   n2 = (R128_U64)(rem >> 64);
+   n1 = (R128_U64)rem;
+
+   // second digit
+   R128_ASSERT(n2 <= d1);
+   if (n2 < d1) {
+      qlo = r128__udiv128(n1, n2, d1, &r);
+   } else {
+      qlo = R128_LIT_U64(0xffffffffffffffff);
+      r = n1 + d1;
+   }
+
+   t1 = (r128__u128)qlo * d0;
+   t0 = (r128__u128)r << 64;
+   while (t1 > t0) {
+      R128_U64 prevR = r;
+      --qlo;
+      t1 -= d0;
+      r += d1;
+      if (r < prevR) {
+         break;
+      }
+      t0 = (r128__u128)r << 64;
+   }
+
+   return ((r128__u128)qhi << 64) | qlo;
+}
+#else
 static void r128__udiv(R128 *quotient, const R128 *dividend, const R128 *divisor)
 {
    R128 tmp;
@@ -1104,6 +1240,7 @@ refine1:
 
    R128_SET2(quotient, q.lo, q.hi);
 }
+#endif
 
 static R128_U64 r128__umod(R128 *n, R128 *d)
 {
@@ -1862,70 +1999,120 @@ void r128Sub(R128 *dst, const R128 *a, const R128 *b)
 
 void r128Mul(R128 *dst, const R128 *a, const R128 *b)
 {
-   int sign = 0;
-   R128 ta, tb, tc;
-
    R128_ASSERT(dst != NULL);
    R128_ASSERT(a != NULL);
    R128_ASSERT(b != NULL);
 
-   R128_SET2(&ta, a->lo, a->hi);
-   R128_SET2(&tb, b->lo, b->hi);
+#if R128_HAS_INT128
+   {
+      r128__u128 ua = r128__load128(a);
+      r128__u128 ub = r128__load128(b);
+      r128__u128 sa = (r128__u128)(r128__s128)((R128_S64)a->hi >> 63);
+      r128__u128 sb = (r128__u128)(r128__s128)((R128_S64)b->hi >> 63);
+      r128__u128 sc = sa ^ sb;
+      r128__u128 uc;
 
-   if (r128IsNeg(&ta)) {
-      r128__neg(&ta, &ta);
-      sign = !sign;
+      ua = (ua ^ sa) - sa;
+      ub = (ub ^ sb) - sb;
+      uc = r128__umulU128(ua, ub);
+      uc = (uc ^ sc) - sc;
+      r128__store128(dst, uc);
+      R128_DEBUG_SET(dst);
    }
-   if (r128IsNeg(&tb)) {
-      r128__neg(&tb, &tb);
-      sign = !sign;
-   }
+#else
+   {
+      int sign = 0;
+      R128 ta, tb, tc;
 
-   r128__umul(&tc, &ta, &tb);
-   if (sign) {
-      r128__neg(&tc, &tc);
-   }
+      R128_SET2(&ta, a->lo, a->hi);
+      R128_SET2(&tb, b->lo, b->hi);
 
-   r128Copy(dst, &tc);
+      if (r128IsNeg(&ta)) {
+         r128__neg(&ta, &ta);
+         sign = !sign;
+      }
+      if (r128IsNeg(&tb)) {
+         r128__neg(&tb, &tb);
+         sign = !sign;
+      }
+
+      r128__umul(&tc, &ta, &tb);
+      if (sign) {
+         r128__neg(&tc, &tc);
+      }
+
+      r128Copy(dst, &tc);
+   }
+#endif
 }
 
 void r128Div(R128 *dst, const R128 *a, const R128 *b)
 {
-   int sign = 0;
-   R128 tn, td, tq;
-
    R128_ASSERT(dst != NULL);
    R128_ASSERT(a != NULL);
    R128_ASSERT(b != NULL);
 
-   R128_SET2(&tn, a->lo, a->hi);
-   R128_SET2(&td, b->lo, b->hi);
+#if R128_HAS_INT128
+   {
+      r128__u128 ua = r128__load128(a);
+      r128__u128 ub = r128__load128(b);
+      r128__u128 sa = (r128__u128)(r128__s128)((R128_S64)a->hi >> 63);
+      r128__u128 sb, sc, uq;
 
-   if (r128IsNeg(&tn)) {
-      r128__neg(&tn, &tn);
-      sign = !sign;
-   }
-
-   if (td.lo == 0 && td.hi == 0) {
-      // divide by zero
-      if (sign) {
-         r128Copy(dst, &R128_min);
-      } else {
-         r128Copy(dst, &R128_max);
+      if (ub == 0) {
+         // divide by zero
+         if (sa) {
+            r128Copy(dst, &R128_min);
+         } else {
+            r128Copy(dst, &R128_max);
+         }
+         return;
       }
-      return;
-   } else if (r128IsNeg(&td)) {
-      r128__neg(&td, &td);
-      sign = !sign;
+
+      sb = (r128__u128)(r128__s128)((R128_S64)b->hi >> 63);
+      sc = sa ^ sb;
+      ua = (ua ^ sa) - sa;
+      ub = (ub ^ sb) - sb;
+      uq = r128__udivU128(ua, ub);
+      uq = (uq ^ sc) - sc;
+      r128__store128(dst, uq);
+      R128_DEBUG_SET(dst);
    }
+#else
+   {
+      int sign = 0;
+      R128 tn, td, tq;
 
-   r128__udiv(&tq, &tn, &td);
+      R128_SET2(&tn, a->lo, a->hi);
+      R128_SET2(&td, b->lo, b->hi);
 
-   if (sign) {
-      r128__neg(&tq, &tq);
+      if (r128IsNeg(&tn)) {
+         r128__neg(&tn, &tn);
+         sign = !sign;
+      }
+
+      if (td.lo == 0 && td.hi == 0) {
+         // divide by zero
+         if (sign) {
+            r128Copy(dst, &R128_min);
+         } else {
+            r128Copy(dst, &R128_max);
+         }
+         return;
+      } else if (r128IsNeg(&td)) {
+         r128__neg(&td, &td);
+         sign = !sign;
+      }
+
+      r128__udiv(&tq, &tn, &td);
+
+      if (sign) {
+         r128__neg(&tq, &tq);
+      }
+
+      r128Copy(dst, &tq);
    }
-
-   r128Copy(dst, &tq);
+#endif
 }
 
 void r128Mod(R128 *dst, const R128 *a, const R128 *b)
@@ -1971,8 +2158,6 @@ void r128Mod(R128 *dst, const R128 *a, const R128 *b)
 
 void r128Rsqrt(R128 *dst, const R128 *v)
 {
-   static const R128 threeHalves = { R128_LIT_U64(0x8000000000000000), 1 };
-   R128 x, est;
    int i;
 
    if ((R128_S64)v->hi < 0) {
@@ -1980,47 +2165,91 @@ void r128Rsqrt(R128 *dst, const R128 *v)
       return;
    }
 
-   R128_SET2(&x, v->lo, v->hi);
+#if R128_HAS_INT128
+   {
+      const r128__u128 threeHalves = ((r128__u128)1 << 64) | R128_LIT_U64(0x8000000000000000);
+      r128__u128 x = r128__load128(v);
+      r128__u128 est;
 
-   // get initial estimate
-   if (x.hi) {
-      int shift = (64 + r128__clz64(x.hi)) >> 1;
-      est.lo = R128_LIT_U64(1) << shift;
-      est.hi = 0;
-   } else if (x.lo) {
-      int shift = r128__clz64(x.lo) >> 1;
-      est.hi = R128_LIT_U64(1) << shift;
-      est.lo = 0;
-   } else {
-      R128_SET2(dst, 0, 0);
-      return;
-   }
-
-   // x /= 2
-   r128Shr(&x, &x, 1);
-
-   // Newton-Raphson iterate
-   for (i = 0; i < 7; ++i) {
-      R128 newEst;
-
-      // newEst = est * (threeHalves - (x / 2) * est * est);
-      r128__umul(&newEst, &est, &est);
-      r128__umul(&newEst, &newEst, &x);
-      r128Sub(&newEst, &threeHalves, &newEst);
-      r128__umul(&newEst, &est, &newEst);
-
-      if (newEst.lo == est.lo && newEst.hi == est.hi) {
-         break;
+      // get initial estimate
+      if (v->hi) {
+         int shift = (64 + r128__clz64(v->hi)) >> 1;
+         est = (r128__u128)1 << shift;
+      } else if (v->lo) {
+         int shift = r128__clz64(v->lo) >> 1;
+         est = (r128__u128)1 << (64 + shift);
+      } else {
+         R128_SET2(dst, 0, 0);
+         R128_DEBUG_SET(dst);
+         return;
       }
-      R128_SET2(&est, newEst.lo, newEst.hi);
-   }
 
-   r128Copy(dst, &est);
+      // x /= 2
+      x >>= 1;
+
+      // Newton-Raphson iterate
+      for (i = 0; i < 7; ++i) {
+         r128__u128 newEst = r128__umulU128(est, est);
+         newEst = r128__umulU128(newEst, x);
+         newEst = threeHalves - newEst;
+         newEst = r128__umulU128(est, newEst);
+
+         if (newEst == est) {
+            break;
+         }
+         est = newEst;
+      }
+
+      r128__store128(dst, est);
+      R128_DEBUG_SET(dst);
+   }
+#else
+   {
+      static const R128 threeHalves = { R128_LIT_U64(0x8000000000000000), 1 };
+      R128 x, est;
+
+      R128_SET2(&x, v->lo, v->hi);
+
+      // get initial estimate
+      if (x.hi) {
+         int shift = (64 + r128__clz64(x.hi)) >> 1;
+         est.lo = R128_LIT_U64(1) << shift;
+         est.hi = 0;
+      } else if (x.lo) {
+         int shift = r128__clz64(x.lo) >> 1;
+         est.hi = R128_LIT_U64(1) << shift;
+         est.lo = 0;
+      } else {
+         R128_SET2(dst, 0, 0);
+         return;
+      }
+
+      // x /= 2
+      r128Shr(&x, &x, 1);
+
+      // Newton-Raphson iterate
+      for (i = 0; i < 7; ++i) {
+         R128 newEst;
+
+         // newEst = est * (threeHalves - (x / 2) * est * est);
+         r128__umul(&newEst, &est, &est);
+         r128__umul(&newEst, &newEst, &x);
+         r128Sub(&newEst, &threeHalves, &newEst);
+         r128__umul(&newEst, &est, &newEst);
+
+         if (newEst.lo == est.lo && newEst.hi == est.hi) {
+            break;
+         }
+         R128_SET2(&est, newEst.lo, newEst.hi);
+      }
+
+      r128Copy(dst, &est);
+   }
+#endif
 }
 
 void r128Sqrt(R128 *dst, const R128 *v)
 {
-   R128 x, est;
    int i;
 
    if ((R128_S64)v->hi < 0) {
@@ -2028,36 +2257,74 @@ void r128Sqrt(R128 *dst, const R128 *v)
       return;
    }
 
-   R128_SET2(&x, v->lo, v->hi);
+#if R128_HAS_INT128
+   {
+      r128__u128 x = r128__load128(v);
+      r128__u128 est;
 
-   // get initial estimate
-   if (x.hi) {
-      int shift = (63 - r128__clz64(x.hi)) >> 1;
-      r128Shr(&est, &x, shift);
-   } else if (x.lo) {
-      int shift = (1 + r128__clz64(x.lo)) >> 1;
-      r128Shl(&est, &x, shift);
-   } else {
-      R128_SET2(dst, 0, 0);
-      return;
-   }
-
-   // Newton-Raphson iterate
-   for (i = 0; i < 7; ++i) {
-      R128 newEst;
-
-      // newEst = (est + x / est) / 2
-      r128__udiv(&newEst, &x, &est);
-      r128Add(&newEst, &newEst, &est);
-      r128Shr(&newEst, &newEst, 1);
-
-      if (newEst.lo == est.lo && newEst.hi == est.hi) {
-         break;
+      // get initial estimate
+      if (v->hi) {
+         int shift = (63 - r128__clz64(v->hi)) >> 1;
+         est = x >> shift;
+      } else if (v->lo) {
+         int shift = (1 + r128__clz64(v->lo)) >> 1;
+         est = x << shift;
+      } else {
+         R128_SET2(dst, 0, 0);
+         R128_DEBUG_SET(dst);
+         return;
       }
-      R128_SET2(&est, newEst.lo, newEst.hi);
-   }
 
-   r128Copy(dst, &est);
+      // Newton-Raphson iterate
+      for (i = 0; i < 7; ++i) {
+         r128__u128 newEst = r128__udivU128(x, est);
+         newEst = (newEst + est) >> 1;
+
+         if (newEst == est) {
+            break;
+         }
+         est = newEst;
+      }
+
+      r128__store128(dst, est);
+      R128_DEBUG_SET(dst);
+   }
+#else
+   {
+      R128 x, est;
+
+      R128_SET2(&x, v->lo, v->hi);
+
+      // get initial estimate
+      if (x.hi) {
+         int shift = (63 - r128__clz64(x.hi)) >> 1;
+         r128Shr(&est, &x, shift);
+      } else if (x.lo) {
+         int shift = (1 + r128__clz64(x.lo)) >> 1;
+         r128Shl(&est, &x, shift);
+      } else {
+         R128_SET2(dst, 0, 0);
+         return;
+      }
+
+      // Newton-Raphson iterate
+      for (i = 0; i < 7; ++i) {
+         R128 newEst;
+
+         // newEst = (est + x / est) / 2
+         r128__udiv(&newEst, &x, &est);
+         r128Add(&newEst, &newEst, &est);
+         r128Shr(&newEst, &newEst, 1);
+
+         if (newEst.lo == est.lo && newEst.hi == est.hi) {
+            break;
+         }
+         R128_SET2(&est, newEst.lo, newEst.hi);
+      }
+
+      r128Copy(dst, &est);
+   }
+#endif
 }
 
 int r128Cmp(const R128 *a, const R128 *b)
